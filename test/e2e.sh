@@ -13,7 +13,7 @@ cat > "$W/fake-agent" <<'F'
 #!/usr/bin/env bash
 p=$(cat)
 if grep -q "You are the owner.s JUDGE" <<<"$p"; then echo '```json
-{"verdict":"hold","reason":"new taste call"}
+{"verdict":"hold","answer":"A","reason":"new taste call"}
 ```'; exit; fi
 if grep -q "You place tasks for an AI agent fleet" <<<"$p"; then
   echo '```json'; grep -oE '^- T-[0-9]+' <<<"$p" | sed 's/^- //' | awk 'BEGIN{printf "{"} {printf "%s\"%s\": {\"requires\": \"\", \"cli\": \"claude\", \"difficulty\": \"normal\"}", (NR>1?",":""), $0} END{print "}"}'; echo '```'; exit
@@ -62,11 +62,37 @@ test -f tasks/blocked/T-0002.md && test -f decisions/open/D-0001.md
 grep -q held: decisions/open/D-0001.md
 ls tasks/*/T-0004.md >/dev/null  # follow-up created
 grep -q parked tasks/inbox/T-0003.md
-hub decide D-0001 "A"
+hub decide D-0001 "A。Use the prepared option."
 tick_until "test -f tasks/done/T-0002.md"
 test -f tasks/done/T-0002.md && test -f decisions/closed/D-0001.md
 grep -q "owner likes options" agents/release-manager/memory.md
 test "$(bun -e "import {Database} from 'bun:sqlite'; console.log(new Database('$W/worker.sqlite').query('SELECT COUNT(DISTINCT ts) AS n FROM history').get().n)")" -gt 5
+
+# Score an explicit pick with a note, then check each free-text reply.
+assert_decision_metrics() {
+  hub metrics | bun -e '
+import { deepStrictEqual } from "node:assert";
+const { decisions, shadow_judge } = await Bun.stdin.json();
+deepStrictEqual({
+  scored: shadow_judge.scored,
+  agreed: shadow_judge.agreed,
+  accepted: decisions.owner_accepted_recommendation["release-manager"],
+}, { scored: Number(process.argv[1]), agreed: 1, accepted: 1 });
+console.log(`Decision metrics: ${shadow_judge.scored} replies, 1 agreement, 1 adoption`);
+' "$1"
+}
+assert_decision_metrics 1
+
+decision_count=1
+for answer in "An alternative needs more evidence." "A better approach would be to wait."; do
+  decision_count=$((decision_count + 1))
+  decision=$(printf 'D-%04d' "$decision_count")
+  OTHER=$(hub add "ASKME alternative" -a release-manager | tail -1)
+  tick_until "test -f tasks/blocked/$OTHER.md && grep -qs held: decisions/open/$decision.md"
+  hub decide "$decision" "$answer"
+  tick_until "test -f tasks/done/$OTHER.md"
+  assert_decision_metrics "$decision_count"
+done
 # onboarding: self-generated (routine) work waits for approval; owner-derived follow-ups do not
 # Earlier tasks can leave a follow-up approval batch open. Close it before creating
 # the routine: a newly proposed task cannot join a recently notified batch.
