@@ -42,8 +42,11 @@ export async function localService(action: string, listen = "127.0.0.1:8790", so
     throw new Error("Coordinator service did not become ready; inspect its logs");
   };
   const start = async () => {
-    if (linux) exec("systemctl", ["--user", "start", UNIT]);
-    else exec("launchctl", ["bootstrap", domain, file]);
+    if (linux) {
+      // A different release still uses this unit's start rate limit.
+      if (action === "update" || action === "rollback") exec("systemctl", ["--user", "reset-failed", UNIT]);
+      exec("systemctl", ["--user", "start", UNIT]);
+    } else exec("launchctl", ["bootstrap", domain, file]);
     try { await ready(); } catch (error) { try { stop(); } catch {} throw error; }
   };
   if (action === "install") {
