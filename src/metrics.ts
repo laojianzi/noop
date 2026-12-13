@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { CODE, P, list, readDoc } from "./core";
 import { judgeAccuracy } from "./autonomy";
+import { choice } from "./decisions";
 
 // Which code produced these numbers. Twice now a host reported a healthy fleet while the daemon was still running a
 // checkout pinned 20+ commits back by local edits, so every fix merged upstream was inert there and every figure below
@@ -37,7 +38,7 @@ export function computeMetrics(days = 7) {
   const byWho = (re: RegExp) => decisions.filter((m) => re.test(m.answered_by ?? "")).length;
   // owner answering the same agent's questions with the recommended option → candidate for auto-approval
   const rubberStamp: Record<string, number> = {};
-  for (const m of decisions) if (/^owner/.test(m.answered_by) && m.recommendation && m.answer?.trim().startsWith(m.recommendation.trim()))
+  for (const m of decisions) if (/^owner/.test(m.answered_by) && m.recommendation && choice(m.answer) === choice(m.recommendation))
     rubberStamp[m.agent] = (rubberStamp[m.agent] ?? 0) + 1;
   const agents = Object.fromEntries(Object.entries(per).map(([k, v]) => {
     const n = v.done + v.failed + v.blocked;

@@ -62,7 +62,7 @@ Reply with only a \`\`\`json block: {"verdict": "...", "answer": "...", "reason"
 /** Leading option letter/number of an answer ("B: merge…" → "B"; "1,3" → "1,3"); free text → whole text, lower-cased. */
 export function choice(s: string | undefined): string {
   const t = (s ?? "").trim();
-  const m = t.match(/^([A-Za-z]|\d+(?:\s*[,，]\s*\d+)*)(?=$|[\s:：.)、,，])/);
+  const m = t.match(/^([A-Za-z]|\d+(?:\s*[,，]\s*\d+)*)(?=$|[\s:：.。)、,，])/);
   return m ? m[1].replace(/\s/g, "").replace(/，/g, ",").toUpperCase() : t.toLowerCase();
 }
 

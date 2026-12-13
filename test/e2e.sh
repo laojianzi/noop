@@ -13,7 +13,7 @@ cat > "$W/fake-agent" <<'F'
 #!/usr/bin/env bash
 p=$(cat)
 if grep -q "You are the owner.s JUDGE" <<<"$p"; then echo '```json
-{"verdict":"hold","reason":"new taste call"}
+{"verdict":"hold","answer":"A","reason":"new taste call"}
 ```'; exit; fi
 if grep -q "You place tasks for an AI agent fleet" <<<"$p"; then
   echo '```json'; grep -oE '^- T-[0-9]+' <<<"$p" | sed 's/^- //' | awk 'BEGIN{printf "{"} {printf "%s\"%s\": {\"requires\": \"\", \"cli\": \"claude\", \"difficulty\": \"normal\"}", (NR>1?",":""), $0} END{print "}"}'; echo '```'; exit
@@ -62,11 +62,27 @@ test -f tasks/blocked/T-0002.md && test -f decisions/open/D-0001.md
 grep -q held: decisions/open/D-0001.md
 ls tasks/*/T-0004.md >/dev/null  # follow-up created
 grep -q parked tasks/inbox/T-0003.md
-hub decide D-0001 "A"
+hub decide D-0001 "A。Use the prepared option."
 tick_until "test -f tasks/done/T-0002.md"
 test -f tasks/done/T-0002.md && test -f decisions/closed/D-0001.md
 grep -q "owner likes options" agents/release-manager/memory.md
 test "$(bun -e "import {Database} from 'bun:sqlite'; console.log(new Database('$W/worker.sqlite').query('SELECT COUNT(DISTINCT ts) AS n FROM history').get().n)")" -gt 5
+
+# Track explicit option picks in fleet metrics, including a pick followed by a note.
+OTHER=$(hub add "ASKME alternative" -a release-manager | tail -1)
+tick_until "test -f tasks/blocked/$OTHER.md && grep -qs held: decisions/open/D-0002.md"
+hub decide D-0002 "An alternative needs more evidence."
+tick_until "test -f tasks/done/$OTHER.md"
+hub metrics | bun -e '
+import { deepStrictEqual } from "node:assert";
+const { decisions, shadow_judge } = await Bun.stdin.json();
+deepStrictEqual({
+  scored: shadow_judge.scored,
+  agreed: shadow_judge.agreed,
+  accepted: decisions.owner_accepted_recommendation["release-manager"],
+}, { scored: 2, agreed: 1, accepted: 1 });
+console.log("Decision metrics: 1 matching option and 1 free-text answer");
+'
 # onboarding: self-generated (routine) work waits for approval; owner-derived follow-ups do not
 # Earlier tasks can leave a follow-up approval batch open. Close it before creating
 # the routine: a newly proposed task cannot join a recently notified batch.
