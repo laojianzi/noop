@@ -35,7 +35,7 @@ jobs:
           done
       - uses: ./.github/actions/setup-nsh
         with:
-          ref: nightly
+          ref: 72bb4387e3a2708790e1e1f4feed1fa4747ef59f
           target: web
       - name: Build Web from this checkout
         run: |
