@@ -8,6 +8,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 
 const source = resolve(import.meta.dir, ".."), out = mkdtempSync(join(process.env.NOOP_E2E_OUT || tmpdir(), "noop-update-e2e-"));
 const repo = join(out, "repo"), home = join(out, "long-home-" + "x".repeat(110)), bin = join(out, "bin"), log = join(out, "update.log");
+const diagnostics = join(out, "service-diagnostics.log"), startedAt = Math.floor(Date.now() / 1000);
 const assets = process.env.NOOP_E2E_WEB_ASSETS || "", workerd = process.env.NOOP_E2E_WORKERD || "", archive = process.env.NOOP_E2E_ARCHIVE || "", nextWorkerd = process.env.NOOP_E2E_NEXT_WORKERD || "", token = "synthetic-update-machine-token-000";
 const unit = process.platform === "linux" ? join(homedir(), ".config", "systemd", "user", "noop-coordinator.service") : join(homedir(), "Library", "LaunchAgents", "dev.noop.coordinator.plist");
 const checks: string[] = [];
@@ -50,6 +51,18 @@ try {
   const cli = (args: string[]) => {
     const r = spawnSync(process.execPath, [join(repo, "src", "cli.ts"), ...args], { cwd: repo, env, encoding: "utf8", timeout: 90_000 });
     const output = `${r.stdout || ""}${r.stderr || ""}`; writeFileSync(log, `$ noop ${args[0]} ${args[1]}\n${output}\n`, { flag: "a" });
+    const action = args[2];
+    if (process.platform === "linux" && installed && r.status !== 0 && (action === "update" || action === "rollback")) {
+      writeFileSync(diagnostics, `$ noop cloud service ${action} (exit ${r.status})\n`, { flag: "a" });
+      for (const [probe, ...probeArgs] of [
+        ["systemctl", "--user", "show", "noop-coordinator.service", "--property=ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts"],
+        ["journalctl", "--user", "--unit", "noop-coordinator.service", "--since", `@${startedAt}`, "--lines=100", "--no-pager"],
+      ]) {
+        const result = spawnSync(probe, probeArgs, { env, encoding: "utf8", timeout: 5_000 });
+        const details = `${result.stdout || ""}${result.stderr || ""}${result.error || ""}`;
+        writeFileSync(diagnostics, `$ ${probe} (exit ${result.status})\n${details}\n`, { flag: "a" });
+      }
+    }
     return { status: r.status, out: output };
   };
   const status = async () => { try { const r = await fetch(base + "/api/status", { headers: { authorization: `Bearer ${token}` } }); return r.ok ? await r.json() as any : null; } catch { return null; } };
@@ -89,6 +102,12 @@ try {
     const failedUpdate = update(failed);
     check(failedUpdate.status !== 0 && /Candidate storage is preserved/.test(failedUpdate.out) && !!await status() && (await read()).some((item) => item.path === "reports/before-update.md"),
       "a live startup failure restores the old service and original data");
+
+    if (process.platform === "linux") {
+      const trace = existsSync(diagnostics) ? readFileSync(diagnostics, "utf8") : "";
+      check(trace.includes("Result=") && trace.includes("synthetic live startup failure"),
+        "the captured systemd state and journal include the injected startup error");
+    }
     const candidate = join(out, "candidate-release"); cpSync(repo, candidate, { recursive: true });
     const worker = join(candidate, "cloud", "src", "index.ts"), original = readFileSync(worker, "utf8");
     const needle = 'statusView() { return { ...(this.get("status") ?? {}), hub:';
