@@ -114,6 +114,50 @@ SPL=$(hub add "SPLIT big job" | tail -1)
 tick_until "grep -qs 'Results from delegated subtasks' tasks/done/$SPL.md"
 grep -q "Results from delegated subtasks" tasks/done/$SPL.md
 ! grep -l "parent: $SPL" tasks/proposed/*.md 2>/dev/null
+
+# Each tick runs in a new process. Keep the fixtures in the inbox after requeue so we can inspect their original IDs.
+(
+  cd "$SRC"
+  bun - <<'JS'
+import { P, writeDoc } from "./src/core";
+const parked_at = new Date().toISOString();
+const wake_at = new Date(Date.now() + 120 * 60_000).toISOString();
+const fixtures = [
+  ["T-9101", "ci", "exit 0"],
+  ["T-9102", "ci", 'test -f "$NOOP_HOME/ci-ready"'],
+  ["T-9103", "ci", 'test -f "$NOOP_HOME/ci-changed" && exit 2; exit 1'],
+  ["T-9104", "human", 'test ! -f "$NOOP_HOME/owner-event"'],
+  ["T-9105", "ci", "exit 0", "0 exit 0"],
+];
+for (const [id, wait_kind, wait_check, wait_check_base] of fixtures) {
+  writeDoc(P("tasks", "waiting", `${id}.md`), {
+    id, title: "Wait for " + id, agent: "lead", planned: parked_at, requires: "cli:wait-e2e-fixture",
+    parked_at, wait_kind, wake_at: wait_kind === "ci" ? wake_at : undefined, wait_check, wait_check_base,
+  }, "Wait fixture");
+}
+JS
+)
+hub tick >/dev/null
+for id in T-9101 T-9105; do
+  grep -qs '^resumed: yes$' "tasks/inbox/$id.md" || { echo "FAIL: $id did not resume on the first CI exit 0"; exit 1; }
+  test ! -e "tasks/waiting/$id.md"
+done
+echo "CI already finished: first exit 0 requeues the task with or without a saved zero"
+for id in T-9102 T-9103; do
+  grep -q '^wait_check_base: 1 ' "tasks/waiting/$id.md"
+  test ! -e "tasks/inbox/$id.md"
+done
+grep -q '^wait_check_base: 0 ' tasks/waiting/T-9104.md
+test ! -e tasks/inbox/T-9104.md
+echo "CI pending and human wait: original tasks remain parked"
+touch "$W/ci-ready" "$W/ci-changed" "$W/owner-event"
+hub tick >/dev/null
+for id in T-9102 T-9103 T-9104; do
+  grep -q '^resumed: yes$' "tasks/inbox/$id.md"
+  test ! -e "tasks/waiting/$id.md"
+done
+echo "After restart: CI 1 to 0, CI 1 to 2, and human 0 to 1 requeue the original tasks"
+
 # a second host joins and mirrors the same data
 NOOP_HOME="$W/w2" HUB_DATA="$W/w2/data" HUB_HOST=w2 bun "$SRC/src/cli.ts" init --worker http://unused --token x >/dev/null
 cmp tasks/done/T-0001.md "$W/w2/data/tasks/done/T-0001.md"
