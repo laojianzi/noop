@@ -648,8 +648,8 @@ function wakeParents(host: string, ready = new Set<string>()) {
 }
 const runningIds = new Set<string>();
 
-/** Waits with a wait_check: the daemon runs it itself (no agent) with backoff 5 → 10 → 20 → 40 minutes; once its exit
- * code differs from the first run, the wait is over. Human waits are checked too: that is how an event (PR merged) wakes them. */
+/** The daemon runs wait_check with backoff 5 → 10 → 20 → 40 minutes.
+ * Exit 0 wakes a CI wait. An exit code change also wakes either kind of wait. */
 const waitChecks = new Map<string, { cmd: string; base?: number; next: number; n: number }>();
 /** The host that parked a wait (it ran there), from the host_caps it recorded. */
 export const waitHost = (meta: Record<string, string | undefined>) => (meta.host_caps ?? "").split(",").find((c) => c.startsWith("host:"))?.slice(5);
@@ -671,7 +671,7 @@ function markWaitsReady(ids: Set<string>) {
 }
 export async function checkWaits(now = Date.now(), everyMs?: number, host?: string, primary = true): Promise<Set<string>> {
   const ready = new Set<string>();
-  const due: [string, string, string][] = [];
+  const due: [id: string, cmd: string, path: string, wakeOnSuccess: boolean][] = [];
   const waiting = new Set<string>();
   for (const p of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
     const { meta } = readDoc(p);
@@ -681,15 +681,20 @@ export async function checkWaits(now = Date.now(), everyMs?: number, host?: stri
     waiting.add(meta.id);
     const c = waitChecks.get(meta.id);
     if (c && c.cmd === meta.wait_check && c.next > now) continue;
-    due.push([meta.id, meta.wait_check, p]);
+    due.push([meta.id, meta.wait_check, p, meta.wait_kind === "ci"]);
   }
-  await Promise.all(due.map(async ([id, cmd, path]) => {
+  await Promise.all(due.map(async ([id, cmd, path, wakeOnSuccess]) => {
     // Non-login: the service already carries the user's PATH, and sourcing their profile can cost seconds (conda, etc.).
     const proc = Bun.spawn([shellBash(), "-c", cmd], { stdout: "ignore", stderr: "ignore", cwd: homedir() });
     const timer = setTimeout(() => proc.kill(), 60_000);
     const code = await proc.exited;
     clearTimeout(timer);
     if (proc.signalCode) return; // timed out: no answer this round
+    if (wakeOnSuccess && code === 0) {
+      ready.add(id);
+      waitChecks.delete(id);
+      return;
+    }
     const prev = waitChecks.get(id);
     const same = prev && prev.cmd === cmd;
     const n = same ? prev.n + 1 : 0;
